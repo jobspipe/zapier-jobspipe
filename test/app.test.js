@@ -6,6 +6,21 @@ const appTester = zapier.createAppTester(App);
 const API = 'https://api.jobspipe.dev';
 const authData = { api_key: 'jp_live_test' };
 
+const SIGNAL_ITEM_KEYS = [
+  'id', 'job_title', 'company', 'company_domain', 'final_url', 'url', 'discovered_at', 'seniority', 'location', 'country_code',
+  'sources', 'work_arrangement', 'remote', 'date_posted', 'skills', 'industry', 'employer_type', 'employee_count',
+  'company_description', 'description_excerpt', 'company_industry', 'company_headcount', 'headcount_low', 'headcount_high',
+  'revenue_usd', 'revenue_low_usd', 'revenue_high_usd',
+];
+const SEARCH_JOB = {
+  id: 'j9', job_title: 'Senior SDR', company: 'Acme', company_domain: 'acme.com', url: 'https://jobspipe.dev/postings/j9',
+  final_url: 'https://boards.greenhouse.io/acme/jobs/9', discovered_at: '2026-12-18T09:12:00Z', seniority: 'senior',
+  short_location: 'Austin, TX', long_location: 'Austin, Texas, United States', country_code: 'US', sources: [{ provider: 'greenhouse' }],
+  work_arrangement: 'onsite', remote: false, date_posted: '2026-12-18', technology_slugs: ['hubspot'], isic_division_label: 'Software',
+  employer_type: 'company', description: 'We are hiring an SDR.', status: 'open', normalized_title: 'sdr',
+  company_object: { employee_count: 850, description: 'Acme makes software.', intelligence: { industry: 'Software', headcount: 850 } },
+};
+
 beforeAll(() => nock.disableNetConnect());
 afterEach(() => nock.cleanAll());
 
@@ -83,7 +98,15 @@ describe('new job posting trigger', () => {
       .reply(200, { data: [{ id: 'j9' }] });
     const out = await appTester(trigger().performList, { authData, inputData: { job_titles: 'sdr' } });
     expect(sent).toEqual({ job_title_or: ['sdr'], limit: 3, posted_at_max_age_days: 7 });
-    expect(out).toEqual([{ id: 'j9' }]);
+    expect(out.map((j) => j.id)).toEqual(['j9']);
+  });
+
+  test('sample data has exactly the fields a signal delivery carries', async () => {
+    nock(API).post('/v1/jobs/search').reply(200, { data: [SEARCH_JOB] });
+    const [out] = await appTester(trigger().performList, { authData, inputData: { job_titles: 'sdr' } });
+    expect(Object.keys(out).sort()).toEqual([...SIGNAL_ITEM_KEYS].sort());
+    expect(out).toMatchObject({ id: 'j9', job_title: 'Senior SDR', company: 'Acme', company_domain: 'acme.com', location: 'Austin, TX', skills: ['hubspot'], sources: ['greenhouse'], industry: 'Software', employee_count: 850, company_industry: 'Software', company_headcount: 850 });
+    expect(Object.keys(trigger().sample).sort()).toEqual([...SIGNAL_ITEM_KEYS].sort());
   });
 });
 
@@ -99,8 +122,24 @@ describe('company starts hiring trigger', () => {
     const op = App.triggers.new_hiring_company.operation;
     await appTester(op.performSubscribe, { authData, targetUrl: 'https://hooks.zapier.com/x', inputData: { job_titles: 'revops' } });
     expect(sent.mode).toBe('companies');
-    const out = await appTester(op.perform, { authData, cleanedRequest: { event: 'alert.matched', data: [{ key: 'stripe.com', name: 'Stripe' }] } });
+    const out = await appTester(op.perform, { authData, cleanedRequest: { event: 'alert.matched', data: [{ id: 'j1', company: 'Stripe', company_domain: 'stripe.com' }] } });
     expect(out[0].id).toBe('stripe.com');
+  });
+
+  test('sample data is one recent posting per company, shaped like a delivery', async () => {
+    let sent;
+    nock(API)
+      .post('/v1/jobs/search', (body) => {
+        sent = body;
+        return true;
+      })
+      .reply(200, { data: [SEARCH_JOB, { ...SEARCH_JOB, id: 'j10' }, { ...SEARCH_JOB, id: 'j11', company: 'Beta', company_domain: 'beta.io' }] });
+    const op = App.triggers.new_hiring_company.operation;
+    const out = await appTester(op.performList, { authData, inputData: { job_titles: 'revops' } });
+    expect(sent).toEqual({ job_title_or: ['revops'], limit: 10, posted_at_max_age_days: 7 });
+    expect(out.map((c) => c.id)).toEqual(['acme.com', 'beta.io']);
+    expect(Object.keys(out[0]).sort()).toEqual([...SIGNAL_ITEM_KEYS].sort());
+    expect(Object.keys(op.sample).sort()).toEqual([...SIGNAL_ITEM_KEYS].sort());
   });
 });
 
@@ -181,6 +220,14 @@ describe('actions', () => {
 });
 
 describe('listing', () => {
+  test('trigger descriptions start the way Zapier requires', () => {
+    for (const t of Object.values(App.triggers)) expect(t.display.description).toMatch(/^Triggers when /);
+  });
+
+  test('input data reaches the app as the user typed it', () => {
+    expect(App.flags).toEqual({ cleanInputData: false });
+  });
+
   test('passes Zapier schema validation', () => {
     const schemaTools = require('zapier-platform-core/src/tools/schema');
     expect(schemaTools.validateApp(schemaTools.prepareApp(App))).toEqual([]);

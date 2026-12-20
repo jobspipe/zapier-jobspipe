@@ -23,6 +23,7 @@ module.exports = {
   version: require('./package.json').version,
   platformVersion: require('zapier-platform-core').version,
   authentication,
+  flags: { cleanInputData: false },
   beforeRequest: [addApiKey],
   triggers: byKey([newJobMatch, newHiringCompany]),
   searches: byKey([findJobs, findHiringCompanies, findCompany, companyTechStack, companiesUsingTechnology, salaryBenchmark]),
